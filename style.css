@@ -15,7 +15,7 @@ body {
   background: var(--paper);
   -webkit-tap-highlight-color: transparent;
 }
-button, input, textarea { font: inherit; color: inherit; }
+button, input, textarea, select { font: inherit; color: inherit; }
 :focus-visible { outline: 3px solid var(--ribbon); outline-offset: 3px; }
 
 header {
@@ -94,7 +94,7 @@ dialog {
 dialog::backdrop { background: #2b273080; }
 dialog[open] { animation: pop .28s cubic-bezier(.3, 1.4, .5, 1); }
 @keyframes pop { from { transform: scale(.88) translateY(16px); opacity: 0; } }
-form, #listDlg[open], #viewDlg[open] { display: flex; flex-direction: column; gap: 16px; }
+form, #listDlg[open], #viewDlg[open], #pdfDlg[open] { display: flex; flex-direction: column; gap: 16px; }
 textarea {
   display: block; width: 100%; resize: none; border: 0; padding: 12px 14px;
   font-size: 19px; line-height: 1.5; background: #fffffff0; border-radius: 4px;
@@ -107,13 +107,18 @@ textarea {
   line-height: 32px; box-shadow: 0 3px 14px #3d2c5530; transform: rotate(-1deg);
 }
 .date { display: flex; align-items: center; justify-content: space-between; font-size: 18px; }
-input[type=date] { min-height: 44px; padding: 4px 12px; border: 3px solid #8e8799; border-radius: 12px 16px 11px 17px; background: #fff; }
-#guide { background: #fff8d6; border-radius: 16px; padding: 4px 16px; }
-#guide summary { min-height: 44px; line-height: 44px; font-size: 18px; cursor: pointer; }
+input[type=date], select { min-height: 44px; padding: 4px 12px; border: 3px solid #8e8799; border-radius: 12px 16px 11px 17px; background: #fff; }
+#guide, .tip { background: #fff8d6; border-radius: 16px; padding: 4px 16px; }
+#guide summary, .tip summary { min-height: 44px; line-height: 44px; font-size: 18px; cursor: pointer; }
 #guide ol { padding: 0 0 12px 22px; font-size: 16px; line-height: 1.55; }
 #guide li { margin-bottom: 8px; }
 #guide b { font-weight: 400; color: var(--ribbon-deep); }
-#guide .btn { display: block; margin: 6px 0 8px; }
+.tip p { font-size: 16px; line-height: 1.5; margin-bottom: 8px; }
+.tip textarea { font-size: 16px; border-radius: 12px; }
+.check { display: flex; align-items: center; gap: 10px; min-height: 44px; font-size: 18px; cursor: pointer; }
+.check input { width: 24px; height: 24px; accent-color: var(--ribbon); }
+#pdfNote { font-size: 16px; line-height: 1.5; text-align: center; white-space: pre-line; }
+#guide .btn, .tip .btn { display: block; margin: 6px 0 8px; }
 #codeBox { font: 13px/1.4 monospace; margin-bottom: 12px; }
 .field { display: grid; gap: 6px; font-size: 18px; }
 .field input { min-height: 48px; width: 100%; padding: 6px 14px; border: 3px solid #8e8799; border-radius: 12px 16px 11px 17px; background: #fff; font-size: 16px; }
@@ -160,4 +165,26 @@ legend { font-size: 18px; padding: 0 0 8px; }
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after, dialog[open] { animation: none !important; transition: none !important; }
+}
+
+/* ---------- PDF ---------- */
+@media print {
+  @page { size: A4; margin: 16mm 15mm; }
+  html, body { height: auto; min-height: 0; display: block; overflow: visible; background: #fff; }
+  body > *:not(#book) { display: none !important; }
+  #book { display: block !important; font-size: 12pt; line-height: 1.5; print-color-adjust: exact; -webkit-print-color-adjust: exact; }
+  #book h1 { font-size: 26pt; text-align: center; color: var(--ribbon); }
+  #book .sum { text-align: center; font-size: 13pt; margin: 2mm 0 8mm; }
+  #book h2 { font-size: 16pt; text-align: left; margin: 8mm 0 3mm; break-after: avoid; }
+  #book table { width: 100%; border-collapse: collapse; }
+  #book th, #book td { padding: 1.8mm 2.5mm; border-bottom: 1px solid #cfc8d6; text-align: left; font-weight: 400; vertical-align: top; }
+  #book thead th { background: #ffe88a; border-bottom: 2px solid var(--ink); }
+  #book tr { break-inside: avoid; }
+  #book .months { width: 60%; margin: 0 auto; break-inside: avoid; }
+  #book .months :is(th, td):not(:first-child) { text-align: right; }
+  #book tfoot td { border-top: 2px solid var(--ink); }
+  #book .log :is(th, td):not(:last-child) { white-space: nowrap; }
+  #book .log th:last-child { width: 100%; }
+  #book .log td:last-child { white-space: pre-wrap; overflow-wrap: anywhere; }
+  #book img { width: 6mm; height: 6mm; vertical-align: -1.5mm; margin-right: 1.5mm; }
 }

@@ -581,6 +581,63 @@ $('viewDelete').onclick = () => {
   $('viewDlg').close(); refresh(); wake(); if ($('listDlg').open) showList(listType);
   toast('기록을 지웠어요');
 };
+/* ---------- PDF ----------
+   인쇄 창으로 저장해 글자가 글자로 남는다. 그래서 AI가 표를 그대로 읽을 수 있다.
+   누르자마자 인쇄 창을 열어야 막히지 않으므로 #book은 고를 때마다 미리 만들어 둔다. */
+function el(tag, text = '', cls = '') { const e = document.createElement(tag); e.textContent = text; e.className = cls; return e; }
+function table(cls, head, rows, foot) {
+  const t = el('table', '', cls), line = (cells, tag) => { const r = el('tr'); r.append(...cells.map(c => c instanceof Node ? c : el(tag, c))); return r; };
+  t.createTHead().append(line(head, 'th'));
+  t.createTBody().append(...rows.map(r => line(r, 'td')));
+  if (foot) t.createTFoot().append(line(foot, 'td'));
+  return t;
+}
+function makeBook() {
+  const year = $('pdfYear').value, both = $('pdfCrumple').checked;
+  const items = store.items.filter(i => i.date.startsWith(year + '-') && (both || i.type === 'star'))
+    .sort((a, b) => a.date.localeCompare(b.date) || a.createdAt.localeCompare(b.createdAt));
+  const count = (type, m = '') => String(items.filter(i => i.type === type && i.date.startsWith(`${year}-${m}`)).length);
+  const pair = m => both ? [count('star', m), count('crumple', m)] : [count('star', m)];
+  const kinds = both ? ['별', '구긴 종이'] : ['별'], total = `별 ${count('star')}개` + (both ? `, 구긴 종이 ${count('crumple')}장` : '');
+  const pics = {};
+  const kind = i => {
+    const td = el('td'), m = new Image(), key = i.type === 'star' ? i.color + i.pattern : 'ball'; m.alt = '';
+    m.src = pics[key] ||= (i.type === 'star' ? starSprite(i.color, i.pattern, 0, 0) : ballSprite('pdf')).toDataURL();
+    td.append(m, i.type === 'star' ? '별' : '구긴 종이'); return td;
+  };
+  const day = d => `${d} (${'일월화수목금토'[new Date(d + 'T00:00Z').getUTCDay()]})`;
+  $('book').replaceChildren(
+    el('h1', `${year}년 내 기쁨 모아`), el('p', total, 'sum'),
+    el('h2', '월별 개수'),
+    table('months', ['월', ...kinds], Array.from({ length: 12 }, (_, m) => [`${m + 1}월`, ...pair(String(m + 1).padStart(2, '0'))]), ['합계', ...pair('')]),
+    el('h2', '전체 기록'),
+    table('log', ['날짜', '종류', '내용'], items.map(i => [day(i.date), kind(i), i.text])));
+  $('askText').value = `첨부한 PDF는 내가 ${year}년에 적은 기록이야. "별"은 좋았던 일${both ? ', "구긴 종이"는 스트레스받은 일' : ''}이야.
+1. 월별 개수를 그래프로 그려 줘. 숫자는 PDF의 "월별 개수" 표를 그대로 써 줘.
+2. "전체 기록"의 내용을 읽고 주제별로 나눠서 비율을 그래프로 그려 줘.
+3. 자주 나온 사람, 장소, 일을 뽑아 줘.
+4. 내 한 해를 짧게 정리해 줘.
+기록에 없는 내용은 지어내지 마.`;
+  $('pdfSave').disabled = !items.length;
+  $('pdfNote').textContent = !items.length ? '이 조건에 맞는 기록이 없어요.'
+    : `담을 기록: ${total}\n인쇄 창이 열리면 프린터 대신 "PDF로 저장"을 골라요.` + (problem ? '\n지금은 이 브라우저에 있는 기록만 담겨요.' : '');
+}
+$('openPdf').onclick = () => {
+  const years = [...new Set(store.items.map(i => i.date.slice(0, 4)))].sort().reverse(), now = today().slice(0, 4);
+  if (!years.length) { toast('아직 담을 기록이 없어요'); return; }
+  $('pdfYear').replaceChildren(...years.map(y => new Option(`${y}년`, y)));
+  $('pdfYear').value = years.includes(now) ? now : years[0];
+  $('pdfAsk').open = false; makeBook(); $('pdfDlg').showModal();
+};
+$('pdfYear').onchange = $('pdfCrumple').onchange = makeBook;
+$('pdfSave').onclick = () => { document.title = `내 기쁨 모아 ${$('pdfYear').value}`; print(); };
+addEventListener('afterprint', () => { document.title = '내 기쁨 모아'; });
+$('copyAsk').onclick = async () => {
+  try { await navigator.clipboard.writeText($('askText').value); $('copyAsk').textContent = '복사했어요'; }
+  catch { $('askText').select(); $('copyAsk').textContent = '위 글을 직접 복사해 주세요'; }
+  setTimeout(() => { $('copyAsk').textContent = '보낼 말 복사'; }, 2600);
+};
+
 document.querySelectorAll('[data-close]').forEach(b => b.onclick = () => b.closest('dialog').close());
 
 function demoItems(n) {
