@@ -35,6 +35,8 @@ main { position: relative; flex: 1; display: flex; flex-direction: column; justi
 #jar.hot { cursor: pointer; }
 #lid { transition: transform .35s cubic-bezier(.3, 1.4, .5, 1); transform-origin: 290px 98px; }
 .open #lid { transform: rotate(52deg); }
+#stage.shaking { animation: shake .3s 3; }
+@keyframes shake { 25% { transform: translate(-7px, -4px) rotate(-2.2deg); } 75% { transform: translate(7px, -4px) rotate(2.2deg); } }
 #faceYum { display: none; }
 .yum #faceYum { display: block; } .yum #faceRest { display: none; }
 .yum #pailG { animation: wobble .5s; transform-origin: 394px 577px; }
@@ -54,14 +56,15 @@ main { position: relative; flex: 1; display: flex; flex-direction: column; justi
   position: relative;
 }
 #ground { position: absolute; left: -12px; top: 0; width: calc(100% + 24px); height: calc(100% + 12px); pointer-events: none; }
-#summary, #controls .row { position: relative; z-index: 2; }
+.info, #controls .row { position: relative; z-index: 2; }
+.info { display: flex; align-items: center; justify-content: center; gap: 10px; margin-bottom: 12px; }
 .side { display: none; position: absolute; bottom: 84px; width: min(25vw, 330px); height: auto; z-index: 1; overflow: visible; }
 .side.left { left: 3vw; } .side.right { right: 3vw; }
 #sky { display: none; position: absolute; top: 14px; left: 50%; width: 52vw; transform: translateX(-50%); }
 @media (max-aspect-ratio: 1/2) { #sky { display: block; } }
 @media (min-width: 1000px) { .side { display: block; } }
 #summary {
-  width: fit-content; margin: 0 auto 12px; padding: 6px 22px; border-radius: var(--wonky);
+  padding: 6px 22px; border-radius: var(--wonky);
   background: var(--paper); font-size: 17px; line-height: 1.35; text-align: center;
 }
 #status { font-size: 14px; color: var(--soft); }

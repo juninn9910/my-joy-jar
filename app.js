@@ -283,11 +283,16 @@ function makeBody(item, index) {
   const r = rng(item.id);
   return { item, layer: index % 3, r: 13.6 + r() * 2, a: r() * TAU, x: 0, y: 0, px: 0, py: 0 };
 }
+const force = { x: 0, y: 0, left: 0 };             // 흔드는 힘. left는 버튼으로 흔들 때 남은 걸음 수
 function physics() {
   let move = 0;
+  if (force.left) { force.left--; force.x = Math.sin(force.left * .42) * 1.5; force.y = -1.1 * Math.abs(Math.sin(force.left * .21)); }
+  const fx = force.x, fy = force.y; force.x *= .8; force.y *= .8;
   for (const b of bodies) {
+    if (b.turn && !--b.turn) b.layer = (b.layer + 1) % 3;
+    if (b.y > 200) b.inside = true;
     const vx = clamp((b.x - b.px) * .97, -9, 9), vy = clamp((b.y - b.py) * .97, -9, 9);
-    b.px = b.x; b.py = b.y; b.x += vx; b.y += vy + .32; b.a += vx * .04;
+    b.px = b.x; b.py = b.y; b.x += vx + fx * (b.loose || 1); b.y += vy + .32 + fy * (b.loose || 1); b.a += vx * .04;
   }
   for (let n = 0; n < 5; n++) {
     for (let i = 0; i < bodies.length; i++) {
@@ -307,7 +312,11 @@ function physics() {
   return move;
 }
 function wall(b) {
-  if (b.y < 185 && Math.abs(b.x - BOX.x) < 100) { b.x = clamp(b.x, 82 + b.r, 278 - b.r); return; }
+  if (b.y < 185 && Math.abs(b.x - BOX.x) < 100) {
+    b.x = clamp(b.x, 82 + b.r, 278 - b.r);
+    if (b.inside) b.y = Math.max(b.y, 122 + b.r);      // 뚜껑에 막힌다
+    return;
+  }
   const R = 46, dx = b.x - BOX.x, dy = b.y - BOX.y;
   const qx = Math.abs(dx) - (BOX.w - R), qy = Math.abs(dy) - (BOX.h - R);
   const mx = Math.max(qx, 0), my = Math.max(qy, 0), o = Math.hypot(mx, my);
@@ -345,7 +354,7 @@ function fillJar() {
   bodies = store.of('star').map(makeBody);
   bodies.forEach((b, i) => {
     const n = Math.floor(i / 3), r = rng(b.item.id + 'p');
-    b.x = b.px = 66 + (n % 8) * 32 + r() * 8; b.y = b.py = 530 - Math.floor(n / 8) * 27 + r() * 6;
+    b.inside = true; b.x = b.px = 66 + (n % 8) * 32 + r() * 8; b.y = b.py = 530 - Math.floor(n / 8) * 27 + r() * 6;
   });
   for (let i = 0; i < 160 && bodies.length; i++) if (physics() < .06) break;
 }
@@ -354,6 +363,39 @@ function starAt(e) {
   const x = (e.clientX - box.left) * k, y = (e.clientY - box.top) * k;
   for (let l = 2; l >= 0; l--) for (const b of bodies) if (b.layer === l && Math.hypot(b.x - x, b.y - y) < b.r * 1.25) return b;
 }
+
+/* ---------- 흔들기 ----------
+   흔들 때마다 모든 별이 한 겹씩 앞으로 나오고 맨 앞은 뒤로 간다. 세 번 흔들면 모든 별이 한 번씩 앞에 온다. */
+function mixStars() {
+  if (bodies.some(b => b.turn)) return;
+  for (const b of bodies) { b.turn = 1 + Math.floor(Math.random() * 22); b.loose = .5 + Math.random(); }
+  if (calm) { for (let i = 0; i < 200; i++) physics(); drawJar(); } else wake();
+}
+let shookAt = -1e4;
+function onMotion(e) {
+  const a = e.acceleration;
+  if (!a || a.x === null || bodies.length < 2 || document.querySelector('dialog[open]')) return;
+  const power = Math.hypot(a.x, a.y, a.z || 0);
+  if (power < 4) return;                           // 들고만 있을 때의 떨림은 무시한다
+  if (!calm) { force.x = clamp(-a.x * .08, -1.8, 1.8); force.y = clamp(a.y * .08, -1.8, 1.8); wake(); }
+  if (power < 11) return;
+  const now = performance.now();
+  if (now - shookAt > 500) mixStars();             // 이어서 흔드는 동안은 한 번으로 친다
+  shookAt = now;
+}
+let motion = false;
+function listenMotion() { if (!motion) { motion = true; addEventListener('devicemotion', onMotion); } }
+// 아이폰은 버튼을 눌렀을 때만 움직임 센서를 허락받을 수 있다
+const askMotion = window.DeviceMotionEvent?.requestPermission;
+if (!askMotion) listenMotion();
+$('shake').onclick = async () => {
+  if (!calm) { force.left = 56; $('stage').classList.add('shaking'); }
+  mixStars();
+  if (!askMotion || motion) return;
+  try { if (await DeviceMotionEvent.requestPermission() === 'granted') { listenMotion(); toast('이제 휴대폰을 흔들어도 섞여요'); } } catch { /* 허락하지 않아도 버튼은 쓸 수 있다 */ }
+};
+$('stage').addEventListener('animationend', e => { if (e.target === $('stage')) $('stage').classList.remove('shaking'); });
+
 jar.addEventListener('click', e => { const b = starAt(e); if (b) openView(b.item); });
 jar.addEventListener('pointermove', e => { if (e.pointerType === 'mouse') jar.classList.toggle('hot', !!starAt(e)); });
 
@@ -577,7 +619,7 @@ function refresh() {
   const s = store.of('star').length, c = store.of('crumple').length;
   $('count').textContent = s ? `지금까지 모은 별 ${s}개` : '아직 모은 별이 없어요';
   $('pailCount').textContent = `${c}장`;
-  $('hint').hidden = s > 0;
+  $('hint').hidden = s > 0; $('shake').hidden = s < 2;
 }
 const today = () => { const d = new Date(); return new Date(d - d.getTimezoneOffset() * 6e4).toISOString().slice(0, 10); };
 const nice = d => { const [y, m, day] = d.split('-').map(Number); return `${y}년 ${m}월 ${day}일`; };
