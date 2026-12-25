@@ -162,11 +162,12 @@ function paperFill(g, color, pattern, scale, dx = 0, dy = 0) {
 }
 const paperCSS = item => `url(${tile(item.color, item.pattern).toDataURL()})`;
 
-/* 통통한 종이별. puff 0은 납작한 오각형, 1은 부푼 별 */
+/* 통통한 종이별. puff 0은 납작한 오각형, 1은 부푼 별. 배열로 주면 다섯 옆면을 따로 누른다 */
 function drawStar(g, R, color, pattern, rot = 0, puff = 1, shade = 0) {
-  const inner = lerp(.809, .68, puff) * R, pts = [];
+  const press = Array.isArray(puff) ? puff : Array(5).fill(puff), pts = [];
+  puff = press.reduce((a, b) => a + b) / 5;
   for (let k = 0; k < 10; k++) {
-    const a = rot - Math.PI / 2 + k * Math.PI / 5, r = k % 2 ? inner : R;
+    const a = rot - Math.PI / 2 + k * Math.PI / 5, r = k % 2 ? lerp(.809, .68, press[k >> 1]) * R : R;
     pts.push([Math.cos(a) * r, Math.sin(a) * r, a]);
   }
   g.save();
@@ -385,29 +386,141 @@ function toScreen(x, y) {
 }
 const wait = ms => new Promise(r => setTimeout(r, ms));
 
-async function foldStar(item) {
-  const cx = innerWidth / 2, cy = innerHeight * .4, W = Math.min(innerWidth * .9, 440), H = 50, R = 38, FOLDS = 7;
-  await animate(2300, t => {
-    const f = clamp(t / .82) * FOLDS, n = Math.min(Math.floor(f), FOLDS), part = ease(f - n);
-    const L = W * (1 - Math.min(n + part, FOLDS) / FOLDS), x = cx - L / 2;
-    const puff = clamp((t - .82) / .18), bounce = 1 + Math.sin(puff * Math.PI) * .28;
-    fg.save(); fg.shadowColor = '#2b273050'; fg.shadowBlur = 16; fg.shadowOffsetY = 6;
-    if (L > 1) {
-      fg.fillStyle = paperFill(fg, item.color, item.pattern, .42, x + L, cy);
-      fg.fillRect(x, cy - H / 2, L, H); fg.shadowColor = 'transparent';
-      fg.fillStyle = 'rgba(255,255,255,.93)'; fg.fillRect(x, cy - H / 2 + 8, L, H - 16);
-      fg.strokeStyle = darker(item.color); fg.lineWidth = 3.5; fg.strokeRect(x, cy - H / 2, L, H);
-      fg.beginPath(); fg.rect(x, cy - H / 2, L, H); fg.clip();
-      fg.fillStyle = '#2b2730'; fg.font = '19px Jua, sans-serif'; fg.textBaseline = 'middle';
-      fg.fillText(item.text.replace(/\s+/g, ' '), x + L - W + 18, cy + 1);
+/* 별 접기. 길이 단위는 오각형의 반지름이고, 띠의 폭은 오각형의 변과 대각선 사이 거리와 같다.
+   그러면 띠를 오각형의 변에서 꺾을 때마다 다음 변에 꼭 맞게 감긴다.
+   띠 위의 점은 (u, v)로, 접힌 자리는 M = [a, b, c, d, e, f]로 나타낸다. */
+const BAND = 1.118, SEG = 1.5388, TAIL = -3.15 * SEG, HEAD = 5.35 * SEG;
+const put = (M, u, v) => [M[0] * u + M[2] * v + M[4], M[1] * u + M[3] * v + M[5]];
+const edgeLine = (j, loose) => { const a = (90 - 72 * j) * Math.PI / 180; return { x: Math.cos(a), y: Math.sin(a), h: .809 + loose }; };
+function cutAt(M, n) {               // 접는 선이 띠의 양쪽 가장자리와 만나는 u
+  const r = n.x * M[0] + n.y * M[1], at = v => (n.h - n.x * (M[2] * v + M[4]) - n.y * (M[3] * v + M[5])) / r;
+  return [at(0), at(BAND)];
+}
+function mirror(M, n) {
+  const f = (x, y, h) => { const d = 2 * (n.x * x + n.y * y - h); return [x - d * n.x, y - d * n.y]; };
+  return [...f(M[0], M[1], 0), ...f(M[2], M[3], 0), ...f(M[4], M[5], n.h)];
+}
+function bandPart(from, to) {        // 두 선 사이의 띠 조각. 띠의 끝을 넘는 부분은 잘라 낸다
+  const pts = [[from[0], 0], [to[0], 0], [to[1], BAND], [from[1], BAND]];
+  const trim = (list, keep, end) => list.flatMap((p, i) => {
+    const q = list[(i + 1) % list.length], out = keep(p[0]) ? [p] : [];
+    if (keep(p[0]) !== keep(q[0])) out.push([end, lerp(p[1], q[1], (end - p[0]) / (q[0] - p[0]))]);
+    return out;
+  });
+  return trim(trim(pts, u => u >= TAIL, TAIL), u => u <= HEAD, HEAD);
+}
+/* tail과 head는 각 접기의 진행 정도(0~1). 접기는 앞, 뒤, 앞 순서로 번갈아 간다 */
+function foldedBand(tail, head, loose) {
+  const flat = [1, 0, 0, 1, 0, -.309], ends = [], parts = [];
+  let under, over;
+  for (const [sign, edges, steps, end] of [[-1, [4, 2, 0], tail, TAIL], [1, [1, 3, 0, 2, 4], head, HEAD]]) {
+    let M = flat;
+    const cuts = steps.map((p, i) => {
+      if (!p) return null;
+      const n = edgeLine(edges[i], loose), cut = cutAt(M, n), before = M;
+      M = mirror(M, n);
+      return { p, n, cut, before, M, back: i % 2 === 1 };
+    }).filter(Boolean);
+    ends.push(cuts.length ? cuts[0].cut : [end, end]);
+    cuts.forEach((c, i) => {
+      const next = cuts[i + 1] ? cuts[i + 1].cut : [end, end];
+      if (c.p === 1) parts.push({ M: c.M, pts: bandPart(c.cut, next), outer: !c.back, back: c.back, crease: true });
+      else { const f = curl(c, sign, end); if (c.back) under = f; else over = f; }
+    });
+  }
+  const core = { M: flat, pts: bandPart(ends[0], ends[1]), outer: false };
+  return [...(under || []), ...parts.filter(p => p.back).reverse(), core, ...parts.filter(p => !p.back), ...(over || [])];
+}
+/* 접히는 중인 쪽은 둥글게 말려 넘어오다가 끝에서 납작하게 눌린다 */
+function curl({ p, n, cut, before: M, back }, sign, end) {
+  const angle = Math.PI * ease(clamp(p / .86)), bend = lerp(1.15, .03, ease(clamp((p - .45) / .55)));
+  const slope = Math.abs(n.x * M[0] + n.y * M[1]), far = Math.max(...cut.map(u => Math.abs(end - u))) * slope;
+  const at = (u, v) => {
+    const [x, y] = put(M, u, v), d = n.x * x + n.y * y - n.h, k = angle / bend, s = Math.min(d, bend);
+    const X = k > .001 ? Math.sin(k * s) / k + (d - s) * Math.cos(angle) : d;
+    const Z = k > .001 ? (1 - Math.cos(k * s)) / k + (d - s) * Math.sin(angle) : 0;
+    const near = 1 / (1 - (back ? -Z : Z) / 22);
+    return [(x + (X - d) * n.x) * near, (y + (X - d) * n.y) * near];
+  };
+  const marks = [];
+  for (let i = 0; i <= 12; i++) marks.push(Math.min(bend * i / 12, far));
+  for (let i = 1; i <= 5; i++) if (far > bend) marks.push(lerp(bend, far, i / 5));
+  const out = [];
+  for (let i = 0; i + 1 < marks.length; i++) {
+    if (marks[i + 1] - marks[i] < 1e-4) continue;
+    const a = cut.map(u => u + sign * marks[i] / slope), b = cut.map(u => u + sign * (marks[i + 1] + .02) / slope);
+    const pts = bandPart(a, b); if (pts.length < 3) continue;
+    const o = at(a[0], 0), q = at(b[0], 0), r = at(a[1], BAND), du = b[0] - a[0], ku = a[1] - a[0];
+    const ux = (q[0] - o[0]) / du, uy = (q[1] - o[1]) / du, vx = (r[0] - o[0] - ux * ku) / BAND, vy = (r[1] - o[1] - uy * ku) / BAND;
+    const turn = angle * Math.min(1, (marks[i] + marks[i + 1]) / 2 / bend);
+    out.push({ M: [ux, uy, vx, vy, o[0] - ux * a[0], o[1] - uy * a[0]], pts, outer: back !== turn > Math.PI / 2, dark: .26 * Math.sin(turn), flying: true });
+  }
+  return back ? out.reverse() : out;
+}
+function bandSkin(item) {            // 바깥은 고른 종이, 안쪽은 글을 적은 흰 면
+  const q = 110, w = (HEAD - TAIL) * q, h = BAND * q;
+  return [true, false].map(outer => {
+    const c = document.createElement('canvas'); c.width = w; c.height = h;
+    const g = c.getContext('2d');
+    g.fillStyle = paperFill(g, item.color, item.pattern, q / 76); g.fillRect(0, 0, w, h);
+    if (!outer) {
+      g.fillStyle = 'rgba(255,255,255,.94)'; g.fillRect(0, h * .13, w, h * .74);
+      g.fillStyle = '#2b2730'; g.font = `${h * .46}px Jua, sans-serif`; g.textBaseline = 'middle';
+      g.fillText(item.text.replace(/\s+/g, ' '), h * .35, h * .52);
     }
+    g.strokeStyle = darker(item.color); g.lineWidth = 9; g.strokeRect(2, 2, w - 4, h - 4);
+    return c;
+  });
+}
+function drawBand(g, parts, skin, color) {
+  const trace = p => { g.beginPath(); p.pts.forEach(([u, v]) => g.lineTo(...put(p.M, u, v))); g.closePath(); };
+  let lifted = false;
+  for (const p of parts) {
+    if (p.pts.length < 3) continue;
+    if (!p.flying || !lifted) {      // 겹친 종이 아래로 그림자
+      g.save(); g.shadowColor = '#2b273048'; g.shadowBlur = p.flying ? 18 : 9; g.shadowOffsetY = p.flying ? 9 : 3;
+      g.fillStyle = darker(color);
+      g.beginPath();
+      for (const s of p.flying ? parts.filter(x => x.flying) : [p]) { s.pts.forEach(([u, v], i) => g[i ? 'lineTo' : 'moveTo'](...put(s.M, u, v))); g.closePath(); }
+      g.fill(); g.restore();
+      lifted ||= p.flying;
+    }
+    g.save(); trace(p); g.clip();
+    g.save(); g.transform(...p.M); g.drawImage(skin[p.outer ? 0 : 1], TAIL, 0, HEAD - TAIL, BAND); g.restore();
+    if (p.dark) { g.fillStyle = `rgba(45,35,85,${p.dark})`; g.fill(); }
+    g.restore();
+    if (p.crease) { trace(p); g.strokeStyle = darker(color); g.lineWidth = .06; g.lineJoin = 'round'; g.stroke(); }
+  }
+}
+async function foldStar(item) {
+  const cx = innerWidth / 2, cy = innerHeight * .42, R = Math.min(62, innerWidth * .15), skin = bandSkin(item);
+  // [걸리는 시간, 하는 일]: 끝을 묶고, 당겨 조이고, 남은 끝을 넣고, 감고, 옆을 누른다
+  const plan = { show: 350, tie1: 480, tie2: 480, pull: 420, tuck: 340, wrap0: 460, wrap1: 400, wrap2: 340, wrap3: 300, wrap4: 300, settle: 180, press: 760, pop: 260 };
+  const starts = {}; let total = 0;
+  for (const k in plan) { starts[k] = total; total += plan[k]; }
+  let cam, last = 0;
+  await animate(total, t => {
+    const now = t * total, step = k => clamp((now - starts[k]) / plan[k]);
+    const parts = foldedBand([step('tie1'), step('tie2'), step('tuck')], [0, 1, 2, 3, 4].map(i => step('wrap' + i)), .42 * (1 - ease(step('pull'))));
+    // 띠가 화면에 다 들어오게 따라가고, 짧아질수록 가까이 본다
+    const done = step('settle') > 0, xy = parts.flatMap(p => p.pts.map(q => put(p.M, ...q)));
+    const xs = xy.map(p => p[0]), ys = xy.map(p => p[1]), x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
+    const want = done ? [0, 0, R] : [(x0 + x1) / 2, (y0 + y1) / 2, Math.min(R, Math.min(innerWidth * .86, 760) / (x1 - x0), innerHeight * .56 / (y1 - y0))];
+    const follow = 1 - Math.exp(-(now - last) / (done ? 110 : 45)); last = now;
+    cam = cam ? cam.map((v, i) => lerp(v, want[i], follow)) : want;
+    fg.save(); fg.translate(cx - cam[0] * cam[2], cy - cam[1] * cam[2]); fg.scale(cam[2], cam[2]);
+    fg.globalAlpha = clamp(now / 160);
+    if (step('settle') < 1) drawBand(fg, parts, skin, item.color);
     fg.restore();
-    fg.save(); fg.translate(x, cy);
-    const grow = clamp(f * 1.5), flip = f < FOLDS ? 1 - Math.sin(part * Math.PI) * .35 : 1;
-    fg.scale(grow * bounce * flip, grow * bounce);
-    fg.shadowColor = '#2b273050'; fg.shadowBlur = 14; fg.shadowOffsetY = 5;
-    drawStar(fg, R, item.color, item.pattern, (n + part) * TAU / 5, puff);
-    fg.restore();
+    if (done) {
+      const press = [0, 2, 4, 1, 3].map(k => ease(clamp(step('press') * 5.4 - k * 1.1))), beat = step('press') * 5.4 / 1.1 % 1;
+      const s = 1 - (step('press') < 1 ? Math.sin(beat * Math.PI) * .06 * Math.sign(step('press')) : 0) + Math.sin(step('pop') * Math.PI) * .2;
+      fg.save(); fg.globalAlpha = step('settle'); fg.translate(cx - cam[0] * cam[2], cy - cam[1] * cam[2]); fg.scale(s, s);
+      // 그림자는 밑그림에만 준다. 별을 그릴 때 켜 두면 면마다 겹쳐 색이 탁해진다
+      fg.save(); fg.shadowColor = '#2b273050'; fg.shadowBlur = 14; fg.shadowOffsetY = 5; fg.fillStyle = COLORS[item.color][1];
+      fg.beginPath(); fg.arc(0, 0, cam[2] * .72, 0, TAU); fg.fill(); fg.restore();
+      drawStar(fg, cam[2], item.color, item.pattern, 0, press); fg.restore();
+    }
   });
   $('stage').classList.add('open');
   await animate(850, t => {
