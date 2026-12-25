@@ -1,0 +1,650 @@
+'use strict';
+const $ = id => document.getElementById(id);
+const TAU = Math.PI * 2;
+const lerp = (a, b, t) => a + (b - a) * t;
+const clamp = (v, a = 0, b = 1) => Math.max(a, Math.min(b, v));
+const ease = t => t < .5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+// 같은 기록은 언제나 같은 모양이 되도록 id로 만드는 난수
+function rng(seed) {
+  let h = 2166136261;
+  for (const c of String(seed)) h = Math.imul(h ^ c.charCodeAt(0), 16777619);
+  return () => {
+    h = h + 0x6D2B79F5 | 0;
+    let t = Math.imul(h ^ h >>> 15, 1 | h);
+    t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
+    return ((t ^ t >>> 14) >>> 0) / 4294967296;
+  };
+}
+
+/* ---------- 저장 ----------
+   기록은 먼저 이 브라우저에 남기고, 보낼 목록(QUEUE)에 넣어 각자의 GAS로 보낸다.
+   보내기에 성공한 것만 목록에서 빼므로 인터넷이 끊겨도 사라지지 않는다.
+   주소 뒤에 ?demo=120 을 붙이면 예시 별 120개로 볼 수 있고, 이때는 저장하지 않는다. */
+const KEY = 'my-joy-jar', QUEUE = 'my-joy-queue', CONN = 'my-joy-conn';
+const demo = clamp(Number(new URLSearchParams(location.search).get('demo')) || 0, 0, 500);
+function readLocal(key, empty) {
+  try { return JSON.parse(localStorage.getItem(key)) || empty; } catch { return empty; }
+}
+const saveLocal = (key, value) => localStorage.setItem(key, JSON.stringify(value));
+const opId = o => o.op + (o.id || o.item.id);
+const store = {
+  items: [],
+  load() { this.items = demo ? demoItems(demo) : readLocal(KEY, []); },
+  // 다른 탭에서 바뀐 내용을 덮어쓰지 않도록 저장된 값을 다시 읽고 고친다
+  change(op, edit) {
+    if (demo) { this.items = edit(this.items); return; }
+    const next = edit(readLocal(KEY, []));
+    if (conn()) saveLocal(QUEUE, [...readLocal(QUEUE, []), op]);
+    saveLocal(KEY, next);
+    this.items = next;
+    sync();
+  },
+  add(item) { this.change({ op: 'add', item }, all => [...all, item]); },
+  remove(id) { this.change({ op: 'remove', id }, all => all.filter(i => i.id !== id)); },
+  of(type) { return this.items.filter(i => i.type === type); }
+};
+const conn = () => demo ? null : readLocal(CONN, null);
+
+/* ---------- GAS 연결 ---------- */
+const REASONS = {
+  net: '스크립트에 닿지 못했어요. 인터넷 연결과 주소를 확인해 주세요.',
+  deploy: '스크립트가 답하지 않아요. 배포할 때 액세스 권한을 "모든 사용자"로 했는지 확인해 주세요.',
+  key: '비밀키가 맞지 않아요. 실행 로그에 나온 키를 그대로 넣어 주세요.',
+  setup: '스크립트에서 setup을 먼저 실행해 주세요.'
+};
+const reason = e => REASONS[e.message] || `스크립트에서 문제가 생겼어요: ${e.message}`;
+async function post(c, ops) {
+  let text;
+  try {
+    // 헤더를 따로 넣지 않아야 GAS가 브라우저 요청을 받아 준다
+    const res = await fetch(c.url, { method: 'POST', credentials: 'omit', body: JSON.stringify({ key: c.key, ops }), signal: AbortSignal.timeout(40000) });
+    text = await res.text();
+  } catch { throw new Error('net'); }
+  let data;
+  try { data = JSON.parse(text); } catch { throw new Error('deploy'); }
+  if (!data.ok) throw new Error(data.error);
+  if (!Array.isArray(data.items)) throw new Error('deploy');
+  return data;
+}
+
+let syncing = false, again = false, retry, problem = '';
+async function sync() {
+  const c = conn();
+  if (!c) { showStatus(); return; }
+  if (syncing) { again = true; return; }
+  syncing = true; again = false; clearTimeout(retry); showStatus();
+  try {
+    const sent = readLocal(QUEUE, []), data = await post(c, sent), done = new Set(sent.map(opId));
+    if (conn()?.url === c.url) {
+      const rest = readLocal(QUEUE, []).filter(o => !done.has(opId(o)));
+      const gone = new Set(rest.filter(o => o.op === 'remove').map(o => o.id));
+      const have = new Set(data.items.map(i => i.id));
+      const items = [...data.items, ...rest.filter(o => o.op === 'add' && !have.has(o.item.id)).map(o => o.item)].filter(i => !gone.has(i.id));
+      saveLocal(KEY, items); saveLocal(QUEUE, rest);
+      store.items = items; problem = ''; settle();
+    }
+  } catch (e) {
+    problem = reason(e); retry = setTimeout(sync, 30000);
+  }
+  syncing = false; showStatus();
+  if (again) sync();
+}
+// 시트에서 받은 기록에 맞춰 병을 고친다. 접는 중인 별은 끝나면 스스로 들어간다
+function settle() {
+  const stars = store.of('star').filter(i => i.id !== flying), ids = new Set(stars.map(i => i.id));
+  const kept = bodies.filter(b => ids.has(b.item.id)), have = new Set(kept.map(b => b.item.id));
+  const fresh = stars.filter(i => !have.has(i.id)), changed = fresh.length || kept.length !== bodies.length;
+  if (fresh.length > 12) fillJar(); else { bodies = kept; fresh.forEach(dropStar); }
+  if (!flying) refresh();
+  if (changed) wake(); else drawJar();
+}
+function showStatus() {
+  const left = readLocal(QUEUE, []).length;
+  $('status').textContent = demo ? '예시 화면이라 저장하지 않아요'
+    : !conn() ? '이 브라우저에만 저장돼요'
+    : syncing ? '구글 시트에 저장하는 중'
+    : problem ? (left ? `${left}개를 아직 못 보냈어요` : '구글 시트와 연결이 안 돼요')
+    : '구글 시트에 저장돼요';
+  $('status').classList.toggle('bad', !!problem && !syncing);
+}
+
+/* ---------- 종이 ---------- */
+const COLORS = {
+  pink: ['분홍', '#f7a6c3', '#fff'], magenta: ['자홍', '#de2f80', '#ffd0e4'], red: ['빨강', '#e4444d', '#fff'],
+  orange: ['주황', '#f68d40', '#fff0c9'], lemon: ['레몬', '#f7e27c', '#f29a45'], lime: ['연두', '#a8da88', '#fff'],
+  mint: ['민트', '#86d5c5', '#fff'], sky: ['하늘', '#79c3ef', '#fff'], blue: ['파랑', '#2f70c6', '#fff'],
+  lavender: ['연보라', '#b79fe2', '#fff'], cream: ['크림', '#fbf1d8', '#e4444d'], white: ['하양', '#f8f9fc', '#4b87d3']
+};
+const PATTERNS = { plain: '무지', dots: '물방울', stripes: '줄무늬', hearts: '하트', check: '체크', glitter: '반짝이' };
+
+const tiles = {};
+function tile(color, pattern) {
+  const key = color + pattern;
+  if (tiles[key]) return tiles[key];
+  const c = document.createElement('canvas'); c.width = c.height = 96;
+  const g = c.getContext('2d'), [, base, accent] = COLORS[color];
+  g.fillStyle = '#fff'; g.fillRect(0, 0, 96, 96);
+  g.fillStyle = base; g.globalAlpha = .62; g.fillRect(0, 0, 96, 96); g.globalAlpha = 1;
+  // 크레용으로 비스듬히 칠한 결
+  g.strokeStyle = base; g.lineWidth = 11;
+  for (let x = -96; x <= 192; x += 19.2) { g.beginPath(); g.moveTo(x, 100); g.lineTo(x + 104, -4); g.stroke(); }
+  g.fillStyle = g.strokeStyle = accent;
+  if (pattern === 'dots') for (const [x, y] of [[24, 24], [72, 72]]) { g.beginPath(); g.arc(x, y, 11, 0, TAU); g.fill(); }
+  if (pattern === 'stripes') for (const x of [0, 48]) g.fillRect(x, 0, 20, 96);
+  if (pattern === 'check') { g.globalAlpha = .55; g.fillRect(0, 0, 48, 96); g.fillRect(0, 0, 96, 48); }
+  if (pattern === 'hearts') for (const [x, y] of [[26, 22], [74, 70]]) {
+    g.beginPath(); g.moveTo(x, y + 14);
+    g.bezierCurveTo(x - 26, y - 4, x - 11, y - 20, x, y - 6);
+    g.bezierCurveTo(x + 11, y - 20, x + 26, y - 4, x, y + 14); g.fill();
+  }
+  if (pattern === 'glitter') {
+    const r = rng(key);
+    for (let i = 0; i < 150; i++) {
+      g.globalAlpha = .3 + r() * .7; g.fillStyle = r() < .6 ? '#fff' : accent;
+      const s = 2 + r() * 4; g.fillRect(r() * 96, r() * 96, s, s);
+    }
+  }
+  g.globalAlpha = .5; g.fillStyle = '#fff';
+  const r = rng(key + 'wax');
+  for (let i = 0; i < 190; i++) g.fillRect(r() * 96, r() * 96, 1 + r() * 3, 1 + r() * 2);
+  return tiles[key] = c;
+}
+function darker(color, k = .62) {
+  const n = parseInt(COLORS[color][1].slice(1), 16);
+  return `rgb(${[n >> 16, n >> 8 & 255, n & 255].map(v => Math.round(v * k)).join()})`;
+}
+function paperFill(g, color, pattern, scale, dx = 0, dy = 0) {
+  const p = g.createPattern(tile(color, pattern), 'repeat');
+  p.setTransform(new DOMMatrix([scale, 0, 0, scale, dx, dy]));
+  return p;
+}
+const paperCSS = item => `url(${tile(item.color, item.pattern).toDataURL()})`;
+
+/* 통통한 종이별. puff 0은 납작한 오각형, 1은 부푼 별 */
+function drawStar(g, R, color, pattern, rot = 0, puff = 1, shade = 0) {
+  const inner = lerp(.809, .68, puff) * R, pts = [];
+  for (let k = 0; k < 10; k++) {
+    const a = rot - Math.PI / 2 + k * Math.PI / 5, r = k % 2 ? inner : R;
+    pts.push([Math.cos(a) * r, Math.sin(a) * r, a]);
+  }
+  g.save();
+  const edge = new Path2D();
+  const mid = (a, b) => [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+  edge.moveTo(...mid(pts[9], pts[0]));
+  for (let k = 0; k < 10; k++) edge.arcTo(pts[k][0], pts[k][1], ...mid(pts[k], pts[(k + 1) % 10]), R * (k % 2 ? .22 : .15));
+  edge.closePath();
+  g.save(); g.clip(edge);
+  g.save(); g.rotate(rot); g.fillStyle = paperFill(g, color, pattern, R / 76, R * .3, R * .3); g.fillRect(-R, -R, R * 2, R * 2); g.restore();
+  // 접힌 면마다 빛을 다르게
+  for (let k = 0; k < 10; k += 2) for (const s of [-1, 1]) {
+    const q = pts[(k + s + 10) % 10], dir = pts[k][2] + s * 1.35;
+    const l = (Math.cos(dir) * -.5 + Math.sin(dir) * -.86) * lerp(.35, 1, puff);
+    g.beginPath(); g.moveTo(0, 0); g.lineTo(pts[k][0], pts[k][1]); g.lineTo(q[0], q[1]); g.closePath();
+    g.fillStyle = l > 0 ? `rgba(255,255,255,${l * .2})` : `rgba(50,20,80,${-l * .15})`; g.fill();
+  }
+  // 띠가 겹친 자국
+  g.lineCap = 'round'; g.lineWidth = R * .055; g.strokeStyle = darker(color); g.globalAlpha = .3;
+  for (let k = 1; k < 10; k += 2) {
+    const a = pts[k], b = pts[(k + 4) % 10];
+    g.beginPath(); g.moveTo(a[0], a[1]); g.lineTo(lerp(a[0], b[0], .62), lerp(a[1], b[1], .62)); g.stroke();
+  }
+  g.globalAlpha = 1;
+  if (shade) { g.fillStyle = `rgba(45,35,85,${shade})`; g.fillRect(-R, -R, R * 2, R * 2); }
+  g.restore();
+  // 크레용 테두리는 조금 어긋나게 두 번 긋는다
+  g.strokeStyle = darker(color); g.lineJoin = 'round'; g.lineWidth = R * .13; g.stroke(edge);
+  g.globalAlpha = .55; g.lineWidth = R * .07; g.rotate(.09); g.stroke(edge);
+  g.restore();
+}
+
+const sprites = {}, STEP = TAU / 5 / 12;
+function starSprite(color, pattern, angle, shade) {
+  const n = ((Math.round(angle / STEP) % 12) + 12) % 12, key = [color, pattern, n, shade].join();
+  if (sprites[key]) return sprites[key];
+  const c = document.createElement('canvas'); c.width = c.height = 120;
+  const g = c.getContext('2d'); g.translate(60, 60);
+  drawStar(g, 56, color, pattern, n * STEP, 1, shade);
+  return sprites[key] = c;
+}
+
+/* ---------- 구겨지는 종이 ----------
+   종이를 그물로 나눠 공을 감싸듯 접고, 면마다 기울기로 그림자를 준다. */
+const N = 11;
+function makeMesh(seed) {
+  const r = rng(seed), out = [];
+  for (let j = 0; j <= N; j++) for (let i = 0; i <= N; i++) {
+    const u = i / N * 2 - 1, v = j / N * 2 - 1, d = Math.max(Math.abs(u), Math.abs(v)), th = d * 2.25, ph = Math.atan2(v, u);
+    const k = .78 + r() * .42;
+    out.push({
+      u, v, wx: r() - .5, wy: r() - .5, wz: r() - .5,
+      bx: Math.sin(th) * Math.cos(ph) * k + (r() - .5) * .3, by: Math.sin(th) * Math.sin(ph) * k + (r() - .5) * .3, bz: Math.cos(th) * k
+    });
+  }
+  return out;
+}
+function drawSheet(g, mesh, w, h, ball, t, crease, tex) {
+  const cell = w / N;
+  const p = mesh.map(m => [
+    lerp(m.u * w / 2 + m.wx * cell * .5 * crease, m.bx * ball, t),
+    lerp(m.v * h / 2 + m.wy * cell * .5 * crease, m.by * ball, t),
+    lerp(m.wz * cell * .85 * crease, m.bz * ball, t)]);
+  const tris = [];
+  for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) {
+    const a = j * (N + 1) + i, b = a + 1, c = a + N + 1, d = c + 1;
+    for (const q of (i + j) % 2 ? [[a, b, c], [b, d, c]] : [[a, b, d], [a, d, c]]) tris.push([q, p[q[0]][2] + p[q[1]][2] + p[q[2]][2]]);
+  }
+  tris.sort((x, y) => x[1] - y[1]);
+  // 연필 테두리: 면을 칠하기 전에 두꺼운 선을 먼저 깔면 바깥쪽만 남는다
+  g.strokeStyle = '#4a4553'; g.lineWidth = tex === undefined ? 6 : 7; g.lineJoin = 'round'; g.beginPath();
+  for (const [[ia, ib, ic]] of tris) { g.moveTo(p[ia][0], p[ia][1]); g.lineTo(p[ib][0], p[ib][1]); g.lineTo(p[ic][0], p[ic][1]); g.closePath(); }
+  g.stroke();
+  for (const [[ia, ib, ic]] of tris) {
+    const A = p[ia], B = p[ib], C = p[ic];
+    const ux = B[0] - A[0], uy = B[1] - A[1], uz = B[2] - A[2], vx = C[0] - A[0], vy = C[1] - A[1], vz = C[2] - A[2];
+    let nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+    const len = Math.hypot(nx, ny, nz) || 1, s = nz < 0 ? -1 : 1;
+    const l = (nx * -.42 + ny * -.58 + nz * .7) / len * s, dark = clamp((.7 - l) * .5, 0, .6);
+    const c = Math.round(255 * (1 - dark));
+    g.beginPath(); g.moveTo(A[0], A[1]); g.lineTo(B[0], B[1]); g.lineTo(C[0], C[1]); g.closePath();
+    const fill = `rgb(${c},${c},${Math.min(255, c + 5)})`;
+    g.fillStyle = fill; g.strokeStyle = fill; g.lineWidth = .8; g.fill(); g.stroke();
+    if (dark > .16) { g.strokeStyle = 'rgba(74,69,83,.4)'; g.lineWidth = 1.4; g.stroke(); }
+    if (tex && nz > 0) {
+      const M = mesh[ia], P = mesh[ib], Q = mesh[ic];
+      const X = m => (m.u + 1) / 2 * w, Y = m => (m.v + 1) / 2 * h;
+      const x1 = X(P) - X(M), y1 = Y(P) - Y(M), x2 = X(Q) - X(M), y2 = Y(Q) - Y(M), D = x1 * y2 - x2 * y1;
+      const a = (ux * y2 - vx * y1) / D, b = (uy * y2 - vy * y1) / D, e = (vx * x1 - ux * x2) / D, f = (vy * x1 - uy * x2) / D;
+      g.save(); g.clip();
+      g.transform(a, b, e, f, A[0] - a * X(M) - e * Y(M), A[1] - b * X(M) - f * Y(M));
+      g.drawImage(tex, 0, 0, w, h); g.restore();
+    }
+  }
+}
+const balls = {};
+function ballSprite(id) {
+  if (balls[id]) return balls[id];
+  const c = document.createElement('canvas'); c.width = c.height = 140;
+  const g = c.getContext('2d'); g.translate(70, 70);
+  drawSheet(g, makeMesh(id), 100, 100, 54, 1, 1);
+  return balls[id] = c;
+}
+
+/* ---------- 유리병 ---------- */
+const jar = $('jar'), jg = jar.getContext('2d');
+let bodies = [], running = false, quiet = 0, scale = 1;
+const SHADES = [.3, .12, 0];                       // 뒤, 가운데, 앞
+const BOX = { x: 180, y: 354, w: 138, h: 196 };    // 병 안쪽
+const SLOTS = [[374, 456], [414, 457], [394, 446], [360, 445], [427, 444], [379, 431], [409, 428], [394, 414]];
+
+function makeBody(item, index) {
+  const r = rng(item.id);
+  return { item, layer: index % 3, r: 13.6 + r() * 2, a: r() * TAU, x: 0, y: 0, px: 0, py: 0 };
+}
+function physics() {
+  let move = 0;
+  for (const b of bodies) {
+    const vx = clamp((b.x - b.px) * .97, -9, 9), vy = clamp((b.y - b.py) * .97, -9, 9);
+    b.px = b.x; b.py = b.y; b.x += vx; b.y += vy + .32; b.a += vx * .04;
+  }
+  for (let n = 0; n < 5; n++) {
+    for (let i = 0; i < bodies.length; i++) {
+      const a = bodies[i];
+      for (let j = i + 1; j < bodies.length; j++) {
+        const b = bodies[j];
+        if (a.layer !== b.layer) continue;
+        const dx = b.x - a.x, dy = b.y - a.y, R = a.r + b.r, d2 = dx * dx + dy * dy;
+        if (d2 >= R * R) continue;
+        const d = Math.sqrt(d2) || .01, k = (R - d) / d * .5;
+        a.x -= dx * k; a.y -= dy * k; b.x += dx * k; b.y += dy * k;
+      }
+    }
+    for (const b of bodies) wall(b);
+  }
+  for (const b of bodies) move = Math.max(move, Math.hypot(b.x - b.px, b.y - b.py));
+  return move;
+}
+function wall(b) {
+  if (b.y < 185 && Math.abs(b.x - BOX.x) < 100) { b.x = clamp(b.x, 82 + b.r, 278 - b.r); return; }
+  const R = 46, dx = b.x - BOX.x, dy = b.y - BOX.y;
+  const qx = Math.abs(dx) - (BOX.w - R), qy = Math.abs(dy) - (BOX.h - R);
+  const mx = Math.max(qx, 0), my = Math.max(qy, 0), o = Math.hypot(mx, my);
+  const over = (o > 0 ? o : Math.max(qx, qy)) - R + b.r;
+  if (over <= 0) return;
+  if (o > 0) { b.x -= Math.sign(dx) * mx / o * over; b.y -= Math.sign(dy) * my / o * over; }
+  else if (qx > qy) b.x -= Math.sign(dx) * over; else b.y -= Math.sign(dy) * over;
+}
+function drawJar() {
+  jg.setTransform(scale, 0, 0, scale, 0, 0);
+  jg.clearRect(0, 0, 460, 600);
+  for (let l = 0; l < 3; l++) for (const b of bodies) if (b.layer === l) {
+    const s = b.r * 1.36 * 120 / 112;
+    jg.drawImage(starSprite(b.item.color, b.item.pattern, b.a, SHADES[l]), b.x - s, b.y - s, s * 2, s * 2);
+  }
+  store.of('crumple').filter(i => i.id !== flying).slice(-SLOTS.length).forEach((it, i) => {
+    jg.drawImage(ballSprite(it.id), SLOTS[i][0] - 26, SLOTS[i][1] - 26, 52, 52);
+  });
+}
+function wake() {
+  quiet = 0;
+  if (running) return;
+  running = true;
+  let last = performance.now(), acc = 0;
+  const loop = now => {
+    acc = Math.min(acc + now - last, 50); last = now;
+    let m = 1;
+    while (acc >= 16) { m = physics(); acc -= 16; quiet = m < .06 ? quiet + 1 : 0; }
+    drawJar();
+    if (quiet > 40) running = false; else requestAnimationFrame(loop);
+  };
+  requestAnimationFrame(loop);
+}
+function fillJar() {
+  bodies = store.of('star').map(makeBody);
+  bodies.forEach((b, i) => {
+    const n = Math.floor(i / 3), r = rng(b.item.id + 'p');
+    b.x = b.px = 66 + (n % 8) * 32 + r() * 8; b.y = b.py = 530 - Math.floor(n / 8) * 27 + r() * 6;
+  });
+  for (let i = 0; i < 160 && bodies.length; i++) if (physics() < .06) break;
+}
+function starAt(e) {
+  const box = jar.getBoundingClientRect(), k = 460 / box.width;
+  const x = (e.clientX - box.left) * k, y = (e.clientY - box.top) * k;
+  for (let l = 2; l >= 0; l--) for (const b of bodies) if (b.layer === l && Math.hypot(b.x - x, b.y - y) < b.r * 1.25) return b;
+}
+jar.addEventListener('click', e => { const b = starAt(e); if (b) openView(b.item); });
+jar.addEventListener('pointermove', e => { if (e.pointerType === 'mouse') jar.classList.toggle('hot', !!starAt(e)); });
+
+function resize() {
+  const d = Math.min(devicePixelRatio || 1, 3), box = $('stage').getBoundingClientRect();
+  jar.width = Math.round(box.width * d); jar.height = Math.round(box.height * d); scale = jar.width / 460;
+  drawJar();
+}
+
+/* ---------- 접기와 구기기 ---------- */
+const fx = $('fx'), fg = fx.getContext('2d');
+let flying = null;
+function animate(ms, draw) {
+  return new Promise(done => {
+    const d = Math.min(devicePixelRatio || 1, 2);
+    fx.width = innerWidth * d; fx.height = innerHeight * d;
+    const t0 = performance.now();
+    const f = now => {
+      const t = clamp((now - t0) / ms);
+      fg.setTransform(d, 0, 0, d, 0, 0); fg.clearRect(0, 0, innerWidth, innerHeight);
+      draw(t);
+      if (t < 1) requestAnimationFrame(f); else { fg.clearRect(0, 0, innerWidth, innerHeight); done(); }
+    };
+    requestAnimationFrame(f);
+  });
+}
+function toScreen(x, y) {
+  const b = $('stage').getBoundingClientRect();
+  return [b.left + x * b.width / 460, b.top + y * b.width / 460, b.width / 460];
+}
+const wait = ms => new Promise(r => setTimeout(r, ms));
+
+async function foldStar(item) {
+  const cx = innerWidth / 2, cy = innerHeight * .4, W = Math.min(innerWidth * .9, 440), H = 50, R = 38, FOLDS = 7;
+  await animate(2300, t => {
+    const f = clamp(t / .82) * FOLDS, n = Math.min(Math.floor(f), FOLDS), part = ease(f - n);
+    const L = W * (1 - Math.min(n + part, FOLDS) / FOLDS), x = cx - L / 2;
+    const puff = clamp((t - .82) / .18), bounce = 1 + Math.sin(puff * Math.PI) * .28;
+    fg.save(); fg.shadowColor = '#2b273050'; fg.shadowBlur = 16; fg.shadowOffsetY = 6;
+    if (L > 1) {
+      fg.fillStyle = paperFill(fg, item.color, item.pattern, .42, x + L, cy);
+      fg.fillRect(x, cy - H / 2, L, H); fg.shadowColor = 'transparent';
+      fg.fillStyle = 'rgba(255,255,255,.93)'; fg.fillRect(x, cy - H / 2 + 8, L, H - 16);
+      fg.strokeStyle = darker(item.color); fg.lineWidth = 3.5; fg.strokeRect(x, cy - H / 2, L, H);
+      fg.beginPath(); fg.rect(x, cy - H / 2, L, H); fg.clip();
+      fg.fillStyle = '#2b2730'; fg.font = '19px Jua, sans-serif'; fg.textBaseline = 'middle';
+      fg.fillText(item.text.replace(/\s+/g, ' '), x + L - W + 18, cy + 1);
+    }
+    fg.restore();
+    fg.save(); fg.translate(x, cy);
+    const grow = clamp(f * 1.5), flip = f < FOLDS ? 1 - Math.sin(part * Math.PI) * .35 : 1;
+    fg.scale(grow * bounce * flip, grow * bounce);
+    fg.shadowColor = '#2b273050'; fg.shadowBlur = 14; fg.shadowOffsetY = 5;
+    drawStar(fg, R, item.color, item.pattern, (n + part) * TAU / 5, puff);
+    fg.restore();
+  });
+  $('stage').classList.add('open');
+  await animate(850, t => {
+    const [tx, ty, k] = toScreen(180, 104), e = ease(t);
+    fg.save(); fg.translate(lerp(cx, tx, e), lerp(cy, ty, e) - Math.sin(e * Math.PI) * 110);
+    fg.rotate(e * TAU * .8);
+    const s = lerp(R, 19 * k, e); drawStar(fg, s, item.color, item.pattern); fg.restore();
+  });
+}
+function dropStar(item) {
+  const b = makeBody(item, bodies.length);
+  b.x = 180 + (Math.random() - .5) * 20; b.y = 112; b.px = b.x + (Math.random() - .5) * 3; b.py = 108;
+  bodies.push(b); wake();
+}
+
+function memoTexture(text, S) {
+  const c = document.createElement('canvas'); c.width = c.height = S * 2;
+  const g = c.getContext('2d'); g.scale(2, 2);
+  g.fillStyle = '#d8e3ee'; for (let y = 52; y < S; y += 30) g.fillRect(0, y, S, 1);
+  g.fillStyle = '#2b2730'; g.font = '19px Jua, sans-serif';
+  let line = '', y = 45;
+  for (const ch of text) {
+    if (ch === '\n' || g.measureText(line + ch).width > S - 44) { g.fillText(line, 22, y); line = ''; y += 30; if (y > S - 8) break; }
+    if (ch !== '\n') line += ch;
+  }
+  if (y <= S - 8) g.fillText(line, 22, y);
+  return c;
+}
+async function crumplePaper(item) {
+  const S = Math.min(innerWidth * .8, 320), cx = innerWidth / 2, cy = innerHeight * .42, ball = S * .2;
+  const mesh = makeMesh(item.id), tex = memoTexture(item.text, S);
+  // 구깃, 구깃, 꾹: 세 번에 나눠 구긴다
+  const squeeze = t => t < .3 ? .22 * ease(t / .3) : t < .62 ? .22 + .36 * ease((t - .3) / .32) : .58 + .42 * ease((t - .62) / .38);
+  await animate(1700, t => {
+    const jitter = Math.sin(t * 60) * 2.5 * (1 - t);
+    fg.save(); fg.translate(cx + jitter, cy); fg.rotate(Math.sin(t * 9) * .06);
+    drawSheet(fg, mesh, S, S, ball, squeeze(t), clamp(t * 6), tex); fg.restore();
+  });
+  const img = ballSprite(item.id);
+  await animate(800, t => {
+    const [tx, ty, k] = toScreen(394, 440), s = lerp(ball * 70 / 54, 26 * k, t);
+    fg.save(); fg.translate(lerp(cx, tx, t), lerp(cy, ty, t * t) - Math.sin(t * Math.PI) * 130);
+    fg.rotate(t * TAU); fg.drawImage(img, -s, -s, s * 2, s * 2); fg.restore();
+  });
+}
+
+/* ---------- 화면 동작 ---------- */
+let toastTimer;
+function toast(msg) {
+  $('toast').textContent = msg; $('toast').classList.add('show');
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => $('toast').classList.remove('show'), 2600);
+}
+function refresh() {
+  const s = store.of('star').length, c = store.of('crumple').length;
+  $('count').textContent = s ? `지금까지 모은 별 ${s}개` : '아직 모은 별이 없어요';
+  $('pailCount').textContent = `${c}장`;
+  $('hint').hidden = s > 0;
+}
+const today = () => { const d = new Date(); return new Date(d - d.getTimezoneOffset() * 6e4).toISOString().slice(0, 10); };
+const nice = d => { const [y, m, day] = d.split('-').map(Number); return `${y}년 ${m}월 ${day}일`; };
+const newId = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+const busy = on => { $('newStar').disabled = $('newCrumple').disabled = on; };
+
+function radios(box, name, entries, img) {
+  for (const [key, label] of entries) {
+    const l = document.createElement('label'), i = document.createElement('input'), m = new Image();
+    i.type = 'radio'; i.name = name; i.value = key; i.setAttribute('aria-label', label); m.alt = ''; m.src = img(key);
+    l.title = label; l.append(i, m); box.append(l);
+  }
+}
+const picked = name => document.querySelector(`input[name=${name}]:checked`).value;
+function paintStrip() {
+  const color = picked('color'), pattern = picked('pattern');
+  $('starStrip').style.backgroundImage = paperCSS({ color, pattern });
+  document.querySelectorAll('#patterns label').forEach(l => {
+    l.querySelector('img').src = starSprite(color, l.querySelector('input').value, 0, 0).toDataURL();
+  });
+}
+radios($('colors'), 'color', Object.entries(COLORS).map(([k, v]) => [k, v[0]]), k => starSprite(k, 'plain', 0, 0).toDataURL());
+radios($('patterns'), 'pattern', Object.entries(PATTERNS), k => starSprite('pink', k, 0, 0).toDataURL());
+$('starForm').addEventListener('change', e => { if (e.target.type === 'radio') paintStrip(); });
+
+$('newStar').onclick = () => {
+  for (const n of ['color', 'pattern']) { const all = document.getElementsByName(n); all[Math.floor(Math.random() * all.length)].checked = true; }
+  paintStrip(); $('starDate').value = today(); $('starDlg').showModal(); $('starText').focus();
+};
+$('newCrumple').onclick = () => { $('crumpleDate').value = today(); $('crumpleDlg').showModal(); $('crumpleText').focus(); };
+
+async function submit(e, type) {
+  e.preventDefault();
+  const box = $(type + 'Text'), text = box.value.trim();
+  if (!text) { toast('내용을 적어 주세요'); box.focus(); return; }
+  const item = { id: newId(), type, date: $(type + 'Date').value, text, createdAt: new Date().toISOString() };
+  if (type === 'star') Object.assign(item, { color: picked('color'), pattern: picked('pattern'), shared: false });
+  // 움직임 도중에 창을 닫아도 남도록 먼저 저장한다
+  flying = item.id;
+  try { store.add(item); } catch { flying = null; toast('저장하지 못했어요. 브라우저 저장 공간을 확인해 주세요'); return; }
+  box.value = ''; $(type + 'Dlg').close(); busy(true);
+  if (type === 'star') {
+    if (!calm) await foldStar(item);
+    flying = null; refresh(); dropStar(item); toast('별 하나가 유리병에 들어갔어요');
+    await wait(500); $('stage').classList.remove('open');
+  } else {
+    if (!calm) await crumplePaper(item);
+    flying = null; refresh(); drawJar(); toast('구겨서 버렸어요');
+    $('stage').classList.add('yum'); await wait(900); $('stage').classList.remove('yum');
+  }
+  busy(false);
+}
+$('starForm').onsubmit = e => submit(e, 'star');
+$('crumpleForm').onsubmit = e => submit(e, 'crumple');
+
+let listType = 'star';
+function showList(type) {
+  listType = type;
+  $('tabStar').setAttribute('aria-pressed', type === 'star'); $('tabCrumple').setAttribute('aria-pressed', type === 'crumple');
+  const body = $('listBody'); body.replaceChildren();
+  const items = store.of(type).sort((a, b) => b.date.localeCompare(a.date) || b.createdAt.localeCompare(a.createdAt));
+  if (!items.length) {
+    const p = document.createElement('p'); p.className = 'empty';
+    p.textContent = type === 'star' ? '아직 접은 별이 없어요. 오늘 좋았던 일 하나를 적어 보세요.' : '쓰레기통이 비어 있어요.';
+    body.append(p); return;
+  }
+  let month, grid;
+  for (const it of items) {
+    if (it.date.slice(0, 7) !== month) {
+      month = it.date.slice(0, 7);
+      const h = document.createElement('h3'); h.textContent = `${Number(month.slice(0, 4))}년 ${Number(month.slice(5))}월`;
+      grid = document.createElement('div'); grid.className = 'items'; body.append(h, grid);
+    }
+    const b = document.createElement('button'), m = new Image(); m.alt = '';
+    m.src = (type === 'star' ? starSprite(it.color, it.pattern, 0, 0) : ballSprite(it.id)).toDataURL();
+    b.append(m, `${Number(it.date.slice(8))}일`); b.setAttribute('aria-label', `${nice(it.date)} ${type === 'star' ? '별' : '구긴 종이'} 펼치기`);
+    b.onclick = () => openView(it); grid.append(b);
+  }
+}
+const openList = type => { showList(type); $('listDlg').showModal(); };
+$('openList').onclick = () => openList('star');
+$('openPail').onclick = () => openList('crumple');
+$('tabStar').onclick = () => showList('star');
+$('tabCrumple').onclick = () => showList('crumple');
+
+let viewing, armed = false;
+function openView(item) {
+  viewing = item; armed = false;
+  $('viewDate').textContent = nice(item.date); $('viewText').textContent = item.text;
+  $('viewDelete').textContent = '지우기'; $('viewClose').textContent = item.type === 'star' ? '다시 넣기' : '다시 구기기';
+  const p = $('viewPaper'); p.className = item.type;
+  p.style.backgroundImage = item.type === 'star' ? paperCSS(item) : 'none';
+  $('viewDlg').showModal(); $('viewClose').focus();
+  if (item.type === 'crumple') unfold(item, p.clientWidth, p.clientHeight);
+}
+function unfold(item, w, h) {
+  const c = $('wrinkle'), g = c.getContext('2d'), mesh = makeMesh(item.id), t0 = performance.now();
+  c.width = w * 2; c.height = h * 2; $('viewText').style.opacity = 0;
+  const f = now => {
+    if (viewing !== item) return;
+    const t = calm ? 1 : clamp((now - t0) / 650);
+    g.setTransform(2, 0, 0, 2, 0, 0); g.clearRect(0, 0, w, h); g.translate(w / 2, h / 2);
+    drawSheet(g, mesh, w - 44, h - 24, 54, 1 - ease(t), lerp(1, .42, ease(t)));
+    $('viewText').style.opacity = clamp(t * 3 - 2);
+    if (t < 1) requestAnimationFrame(f);
+  };
+  requestAnimationFrame(f);
+}
+$('viewDlg').addEventListener('close', () => { viewing = null; $('viewText').style.opacity = ''; });
+$('viewDelete').onclick = () => {
+  if (!armed) { armed = true; $('viewDelete').textContent = '정말 지울까요?'; return; }
+  try { store.remove(viewing.id); } catch { toast('지우지 못했어요. 다시 시도해 주세요'); return; }
+  bodies = bodies.filter(b => b.item.id !== viewing.id);
+  $('viewDlg').close(); refresh(); wake(); if ($('listDlg').open) showList(listType);
+  toast('기록을 지웠어요');
+};
+document.querySelectorAll('[data-close]').forEach(b => b.onclick = () => b.closest('dialog').close());
+
+function demoItems(n) {
+  const r = rng('demo'), out = [], pick = a => a[Math.floor(r() * a.length)];
+  const good = ['퇴근길 노을이 정말 예뻤다', '친구랑 떡볶이 먹고 한참 웃었다', '미루던 일을 드디어 끝냈다', '길에서 만난 고양이가 따라왔다'];
+  for (let i = 0; i < n; i++) out.push({ id: 'd' + i, type: 'star', date: new Date(Date.UTC(2027, 0, 1 + i % 365)).toISOString().slice(0, 10), createdAt: String(i), text: pick(good), color: pick(Object.keys(COLORS)), pattern: pick(Object.keys(PATTERNS)) });
+  for (let i = 0; i < 6; i++) out.push({ id: 'c' + i, type: 'crumple', date: `2027-0${i + 1}-10`, createdAt: String(i), text: '회의가 끝도 없이 길어졌다. 머리가 지끈지끈.' });
+  return out;
+}
+
+/* ---------- 연결 창 ---------- */
+let connArmed = '';
+const note = (msg, bad) => { $('connNote').textContent = msg; $('connNote').classList.toggle('bad', !!bad); };
+function forget() {                 // 다른 사람 병과 섞이지 않게 이 브라우저의 사본을 비운다
+  localStorage.removeItem(KEY); localStorage.removeItem(QUEUE); localStorage.removeItem(CONN);
+  store.items = []; bodies = []; problem = ''; refresh(); wake();
+}
+function checkUrl(url) {
+  if (/^https:\/\/script\.google\.com\/(a\/)?macros\/[\w./-]+\/exec$/.test(url)) return '';
+  return /\/dev$/.test(url) ? '테스트용 주소예요. /exec로 끝나는 웹 앱 URL을 넣어 주세요.'
+    : 'https://script.google.com으로 시작하고 /exec로 끝나는 주소를 넣어 주세요.';
+}
+$('openConn').onclick = () => {
+  const c = conn(); connArmed = '';
+  $('connUrl').value = c?.url || ''; $('connKey').value = c?.key || '';
+  $('disconnect').hidden = !c; $('guide').open = !c; $('codeBox').hidden = true;
+  note(demo ? '예시 화면에서는 연결할 수 없어요.' : problem, true);
+  $('connSave').disabled = demo > 0;
+  $('connDlg').showModal();
+};
+$('copyCode').onclick = async () => {
+  try { await navigator.clipboard.writeText(GAS_CODE); note('코드를 복사했어요. Apps Script에 붙여넣어 주세요.'); }
+  catch { $('codeBox').hidden = false; $('codeBox').value = GAS_CODE; $('codeBox').select(); note('아래 코드를 직접 복사해 주세요.'); }
+};
+// 보내지 못한 기록이 사라질 수 있을 때는 한 번 더 눌러야 진행한다
+function sureToLose(what) {
+  const left = readLocal(QUEUE, []).length;
+  if (!left || connArmed === what) return true;
+  connArmed = what; note(`아직 보내지 못한 기록 ${left}개가 사라져요. 그래도 하려면 한 번 더 눌러 주세요.`, true);
+  return false;
+}
+$('connForm').onsubmit = async e => {
+  e.preventDefault();
+  const c = { url: $('connUrl').value.trim(), key: $('connKey').value.trim() }, wrong = checkUrl(c.url), old = conn();
+  if (wrong) { note(wrong, true); return; }
+  $('connSave').disabled = true; note('연결을 확인하고 있어요');
+  try {
+    c.jar = (await post(c, [])).jar;
+    if (old && old.jar !== c.jar) { if (!sureToLose(c.url)) return; forget(); }
+    const moving = old ? 0 : store.items.length;
+    if (moving) saveLocal(QUEUE, store.items.map(item => ({ op: 'add', item })));
+    saveLocal(CONN, c); problem = '';
+    $('connDlg').close(); await sync();
+    if (problem) toast(problem);
+    else toast(moving ? `연결했어요. 여기 있던 기록 ${moving}개도 시트로 옮겼어요` : '구글 시트와 연결했어요');
+  } catch (err) { note(reason(err), true); }
+  finally { $('connSave').disabled = false; }
+};
+$('disconnect').onclick = () => {
+  if (!sureToLose('off')) return;
+  forget(); showStatus(); $('connDlg').close(); toast('연결을 끊었어요. 시트의 기록은 그대로 있어요');
+};
+
+store.load(); fillJar(); refresh(); resize(); sync();
+addEventListener('resize', resize);
+addEventListener('online', sync);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) sync(); });
